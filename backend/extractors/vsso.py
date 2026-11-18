@@ -444,7 +444,8 @@ def extract(content: str, url: str = '', title: str = '') -> Optional[MetadataDi
     description = _first_non_empty(_data_value(data, 'desCh'), _extract_main_description(soup))
     description_en = _first_non_empty(_data_value(data, 'desEn'), description)
     keywords_zh = _split_terms(_data_value(data, 'keywordCh', _extract_id_text(soup, 'keywordCh')))
-    keywords_en = _split_terms(_data_value(data, 'keywordEn')) or keywords_zh
+    keyword_text_en = re.sub(r'\\[rn]', ' ', _data_value(data, 'keywordEn') or '')
+    keywords_en = _unique_list(re.split(r'[;；,，、|]+', keyword_text_en)) or keywords_zh
 
     release_date = _data_value(data, 'releaseDate', _extract_id_text(soup, 'releaseDate'))
     version = _data_value(data, 'versionNum', _extract_id_text(soup, 'versionNum')) or _data_value(data, 'nowVersion', _extract_id_text(soup, 'nowVersion'))

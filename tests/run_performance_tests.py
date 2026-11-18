@@ -19,7 +19,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-DEFAULT_URL = "https://arxiv.org/abs/2303.14524"
+DEFAULT_URL = "https://www.nhepsdc.cn/resource/photon/Other/dataset-20260120111231"
 DEFAULT_IDENTIFIER = "CSTR:17081.11.photon.laue.dataset-20260120111231"
 
 
@@ -54,9 +54,12 @@ def request_json(
     payload: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
     timeout: float = 60,
+    user_id: str = "perf-test",
+    random_user_per_request: bool = False,
 ) -> dict[str, Any]:
     body = None
-    request_headers = {"X-User-Id": f"perf-{uuid.uuid4().hex}"}
+    request_user_id = f"perf-{uuid.uuid4().hex}" if random_user_per_request else user_id
+    request_headers = {"X-User-Id": request_user_id}
     if headers:
         request_headers.update(headers)
     if payload is not None:
@@ -85,12 +88,20 @@ def request_json(
         "ok": ok,
         "status": status,
         "elapsed_ms": elapsed_ms,
+        "user_id": request_user_id,
         "error": error,
         "response_preview": response_text[:300],
     }
 
 
-def post_register(base_url: str, target_url: str, force_reanalyze: bool, timeout: float) -> dict[str, Any]:
+def post_register(
+    base_url: str,
+    target_url: str,
+    force_reanalyze: bool,
+    timeout: float,
+    user_id: str,
+    random_user_per_request: bool,
+) -> dict[str, Any]:
     return request_json(
         "POST",
         f"{base_url}/register",
@@ -102,10 +113,18 @@ def post_register(base_url: str, target_url: str, force_reanalyze: bool, timeout
             "url": target_url,
         },
         timeout=timeout,
+        user_id=user_id,
+        random_user_per_request=random_user_per_request,
     )
 
 
-def post_query(base_url: str, identifier: str, timeout: float) -> dict[str, Any]:
+def post_query(
+    base_url: str,
+    identifier: str,
+    timeout: float,
+    user_id: str,
+    random_user_per_request: bool,
+) -> dict[str, Any]:
     return request_json(
         "POST",
         f"{base_url}/query",
@@ -115,6 +134,8 @@ def post_query(base_url: str, identifier: str, timeout: float) -> dict[str, Any]
             "identifiers": identifier,
         },
         timeout=timeout,
+        user_id=user_id,
+        random_user_per_request=random_user_per_request,
     )
 
 
@@ -160,14 +181,26 @@ def run_mixed_concurrent(
     return result
 
 
+def add_result(results: list[dict[str, Any]], name: str, fn, cooldown: float) -> None:
+    print(f"Running {name}...")
+    results.append(fn())
+    if cooldown > 0:
+        print(f"Cooling down for {cooldown:g}s...")
+        time.sleep(cooldown)
+
+
 def write_markdown(path: Path, report: dict[str, Any]) -> None:
     lines = [
         "# 性能测试报告",
         "",
         f"- API 基址：`{report['base_url']}`",
         f"- 生成时间：`{report['generated_at']}`",
+        f"- 执行范围：`{report['only']}`",
         f"- 单接口并发数：`{report['concurrency']}`",
         f"- 混合并发数：`{report['mixed_concurrency']}`",
+        f"- 场景间隔：`{report['cooldown']}s`",
+        f"- 重复访问用户：`{report['repeat_user_id']}`",
+        f"- 用户策略：{report['user_policy']}",
         "",
         "| 测试项 | 总数 | 成功 | 失败 | 成功率 | 平均(ms) | P50(ms) | P95(ms) | 最大(ms) | 吞吐(req/s) |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -190,6 +223,24 @@ def main() -> int:
     parser.add_argument("--repeats", type=int, default=3, help="Number of serial samples per API scenario.")
     parser.add_argument("--concurrency", type=int, default=100, help="Concurrent requests per endpoint.")
     parser.add_argument("--mixed-concurrency", type=int, default=100, help="Concurrent mixed /register and /query requests.")
+    parser.add_argument(
+        "--only",
+        choices=["all", "register", "query", "mixed"],
+        default="all",
+        help="Run all scenarios or only one endpoint group.",
+    )
+    parser.add_argument(
+        "--cooldown",
+        type=float,
+        default=0,
+        help="Seconds to wait between scenarios so pending backend work can drain.",
+    )
+    parser.add_argument("--user-id", default="perf-test", help="X-User-Id header used by requests.")
+    parser.add_argument(
+        "--random-user-per-request",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     parser.add_argument("--timeout", type=float, default=60, help="Per-request timeout in seconds.")
     parser.add_argument("--output-dir", default="tests/reports", help="Directory for generated reports.")
     args = parser.parse_args()
@@ -198,18 +249,105 @@ def main() -> int:
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    register_first = lambda: post_register(base_url, args.target_url, True, args.timeout)
-    register_repeat = lambda: post_register(base_url, args.target_url, False, args.timeout)
-    query_identifier = lambda: post_query(base_url, args.identifier, args.timeout)
+    if args.random_user_per_request:
+        print(
+            "Ignoring deprecated --random-user-per-request: non-repeat scenarios use random users, "
+            "and repeat scenarios use --user-id."
+        )
 
-    results = [
-        run_repeated("TC-PERF-001 /register 首次 URL 解析", args.repeats, register_first),
-        run_repeated("TC-PERF-002 /register 重复 URL 访问", args.repeats, register_repeat),
-        run_repeated("TC-PERF-003 /query 标识符查询", args.repeats, query_identifier),
-        run_concurrent("TC-CON-001 /register 并发访问", args.concurrency, register_repeat),
-        run_concurrent("TC-CON-002 /query 并发访问", args.concurrency, query_identifier),
-        run_mixed_concurrent("TC-CON-003 /register 与 /query 混合并发访问", args.mixed_concurrency, register_repeat, query_identifier),
-    ]
+    register_first_random_user = lambda: post_register(
+        base_url,
+        args.target_url,
+        True,
+        args.timeout,
+        args.user_id,
+        True,
+    )
+    register_repeat_same_user = lambda: post_register(
+        base_url,
+        args.target_url,
+        False,
+        args.timeout,
+        args.user_id,
+        False,
+    )
+    register_concurrent_random_user = lambda: post_register(
+        base_url,
+        args.target_url,
+        False,
+        args.timeout,
+        args.user_id,
+        True,
+    )
+    query_random_user = lambda: post_query(
+        base_url,
+        args.identifier,
+        args.timeout,
+        args.user_id,
+        True,
+    )
+    query_repeat_same_user = lambda: post_query(
+        base_url,
+        args.identifier,
+        args.timeout,
+        args.user_id,
+        False,
+    )
+
+    results: list[dict[str, Any]] = []
+    if args.only in {"all", "register"}:
+        add_result(
+            results,
+            "TC-PERF-001 /register 首次 URL 解析",
+            lambda: run_repeated("TC-PERF-001 /register 首次 URL 解析", args.repeats, register_first_random_user),
+            args.cooldown,
+        )
+        if args.repeats > 0:
+            print("Warming TC-PERF-002 /register repeat cache for fixed user...")
+            register_repeat_same_user()
+        add_result(
+            results,
+            "TC-PERF-002 /register 重复 URL 访问",
+            lambda: run_repeated("TC-PERF-002 /register 重复 URL 访问", args.repeats, register_repeat_same_user),
+            args.cooldown,
+        )
+        add_result(
+            results,
+            "TC-CON-001 /register 并发访问",
+            lambda: run_concurrent("TC-CON-001 /register 并发访问", args.concurrency, register_concurrent_random_user),
+            args.cooldown,
+        )
+    if args.only in {"all", "query"}:
+        add_result(
+            results,
+            "TC-PERF-003 /query 标识符查询",
+            lambda: run_repeated("TC-PERF-003 /query 标识符查询", args.repeats, query_random_user),
+            args.cooldown,
+        )
+        add_result(
+            results,
+            "TC-PERF-004 /query 重复访问",
+            lambda: run_repeated("TC-PERF-004 /query 重复访问", args.repeats, query_repeat_same_user),
+            args.cooldown,
+        )
+        add_result(
+            results,
+            "TC-CON-002 /query 并发访问",
+            lambda: run_concurrent("TC-CON-002 /query 并发访问", args.concurrency, query_random_user),
+            args.cooldown,
+        )
+    if args.only in {"all", "mixed"}:
+        add_result(
+            results,
+            "TC-CON-003 /register 与 /query 混合并发访问",
+            lambda: run_mixed_concurrent(
+                "TC-CON-003 /register 与 /query 混合并发访问",
+                args.mixed_concurrency,
+                register_concurrent_random_user,
+                query_random_user,
+            ),
+            args.cooldown,
+        )
 
     report = {
         "base_url": base_url,
@@ -218,6 +356,10 @@ def main() -> int:
         "repeats": args.repeats,
         "concurrency": args.concurrency,
         "mixed_concurrency": args.mixed_concurrency,
+        "only": args.only,
+        "cooldown": args.cooldown,
+        "repeat_user_id": args.user_id,
+        "user_policy": "TC-PERF-002 /register 重复 URL 访问和 TC-PERF-004 /query 重复访问使用同一用户；其他场景每次请求使用随机用户。",
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S %z"),
         "results": results,
     }

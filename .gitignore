@@ -15,6 +15,7 @@ env/
 .env
 *.key
 reports/
+.codex-tmp/
 
 # 临时文件
 *.tmp
@@ -23,3 +24,6 @@ reports/
 
 # 本地导出材料
 docs/user-manual-pdf.html
+*.docx
+
+tests/

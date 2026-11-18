@@ -34,6 +34,30 @@ py -3.12 tests/run_interface_tests.py --category 已写extractor
 - `tests/reports/interface_test_report.md`
 - `tests/reports/interface_test_report.json`
 
+## 性能测试
+
+启动后端服务后，可以执行性能测试脚本：
+
+```powershell
+py -3.12 tests/run_performance_tests.py --base-url http://127.0.0.1:4000 --concurrency 100 --mixed-concurrency 100
+```
+
+脚本会同时覆盖 `/register` 和 `/query`：包括 `/register` 首次 URL 解析、`/register` 重复 URL 访问、`/query` 标识符查询、`/query` 重复访问、两个接口分别并发访问，以及 `/register` 与 `/query` 混合并发访问。报告会输出平均值、P50、P95、最大耗时、成功率和吞吐量，并生成到：
+
+- `tests/reports/performance_test_report.md`
+- `tests/reports/performance_test_report.json`
+
+远端定位问题时，建议先隔离接口执行，避免上一轮并发请求占用后端线程并污染下一轮结果：
+
+```powershell
+py -3.12 tests/run_performance_tests.py --base-url http://8.130.186.178:21005 --only query --concurrency 100 --timeout 180
+py -3.12 tests/run_performance_tests.py --base-url http://8.130.186.178:21005 --only register --concurrency 100 --timeout 180 --cooldown 30
+py -3.12 tests/run_performance_tests.py --base-url http://8.130.186.178:21005 --only mixed --mixed-concurrency 100 --timeout 180
+```
+
+脚本按场景固定用户策略：只有 `/register` 重复 URL 访问和 `/query` 重复访问使用同一个 `X-User-Id`，默认是 `perf-test`，可以通过 `--user-id` 修改；其余首次、并发、混合场景都会为每次请求生成随机用户。`/register` 重复 URL 访问前会先用同一用户预热一次，预热请求不计入报告样本。
+后端已对 `source=url` 的分析结果增加跨用户共享缓存：当前用户缓存未命中时会回退查询共享缓存。因此随机用户并发重复访问同一 URL 时，不会全部重新抓取外部站点。
+
 ## 可视化编辑器
 
 如果不想手动编辑 CSV，可以启动本地编辑器：

@@ -117,8 +117,8 @@ def _fetch_chinese_html(url: str) -> Optional[str]:
     if parsed.netloc.lower() != 'nadc.china-vo.org':
         return None
     query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-    query.pop('lang', None)
-    query['language'] = 'zh'
+    query.pop('language', None)
+    query['lang'] = 'zh_CN'
     zh_url = urlunparse(parsed._replace(query=urlencode(query)))
     try:
         response = requests.get(zh_url, headers=FETCH_HEADERS, timeout=15)
@@ -158,6 +158,13 @@ def _extract_plain_title(content: str) -> Optional[str]:
             continue
         return line
     return None
+
+
+def _is_chinese_page(soup: BeautifulSoup, text: str) -> bool:
+    language_switch = _selector_text(soup, '#navLanguage')
+    if language_switch in {'English', '中文'}:
+        return language_switch == 'English'
+    return _has_chinese(_selector_text(soup, '#title') or _extract_plain_title(text))
 
 
 def _extract_plain_label_value(content: str, labels: Iterable[str]) -> Optional[str]:
@@ -222,7 +229,7 @@ def _strip_updated_prefix(value: Optional[str]) -> Optional[str]:
     text = _clean_text(value)
     if not text:
         return None
-    text = re.sub(r'^发布时间[:：]\s*', '', text)
+    text = re.sub(r'^(?:发布时间|Publish Time)\s*[:：]\s*', '', text, flags=re.IGNORECASE)
     return _clean_text(text)
 
 
@@ -290,12 +297,12 @@ def extract(content: str, url: str = '', title: str = '') -> Optional[MetadataDi
 
     soup = BeautifulSoup(content, 'html.parser')
     full_text = soup.get_text('\n', strip=True)
-    if not _has_chinese(_selector_text(soup, '#title') or _extract_plain_title(full_text)):
+    if not _is_chinese_page(soup, full_text):
         chinese_html = _fetch_chinese_html(url)
         if chinese_html:
             chinese_soup = BeautifulSoup(chinese_html, 'html.parser')
             chinese_text = chinese_soup.get_text('\n', strip=True)
-            if _has_chinese(_selector_text(chinese_soup, '#title') or _extract_plain_title(chinese_text)):
+            if _is_chinese_page(chinese_soup, chinese_text):
                 soup = chinese_soup
                 full_text = chinese_text
     paper_layout = bool(soup.select_one('#pd-title'))
@@ -319,8 +326,10 @@ def extract(content: str, url: str = '', title: str = '') -> Optional[MetadataDi
     )
     publish_date = _first_non_empty(
         _strip_updated_prefix(_selector_text(soup, '#updated')),
-        _strip_updated_prefix(_extract_plain_label_value(full_text, ['发布时间'])),
+        _extract_plain_label_value(full_text, ['发布时间', 'Publish Time']),
         _extract_paper_info_value(soup, 'Publication Date') if paper_layout else None,
+        _strip_updated_prefix(_selector_text(english_soup, '#updated')) if english_soup else None,
+        _extract_plain_label_value(english_text, ['Publish Time']) if english_text else None,
     )
     description = _first_non_empty(_selector_text(soup, '#description'), _selector_text(soup, '#pd-description'))
     description_en = _first_non_empty(

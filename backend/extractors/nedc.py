@@ -307,6 +307,7 @@ def _payload_from_html(content: str, url: str, title: str) -> Optional[MetadataD
     data_producer = _section_text(soup, '数据生产者')
     data_source = _section_text(soup, '数据来源')
     description = _first_non_empty(_section_text(soup, '数据摘要'), _section_text(soup, '数据描述'))
+    usage_statement = _section_text(soup, '数据使用说明')
     citations = _extract_citation_format(soup)
     localized_citations = _localized_descriptions(citations.get('zh'), citations.get('en'))
     data_size = factors.get('数据量')
@@ -381,7 +382,7 @@ def _payload_from_html(content: str, url: str, title: str) -> Optional[MetadataD
         '数据集服务信息': {
             '数据集引用格式': localized_citations,
             '数据集共享许可协议': sharing_mode,
-            '数据集使用声明': None,
+            '数据集使用声明': usage_statement,
             '数据集下载地址': download_url,
             '数据集访问地址': resource_url,
         },

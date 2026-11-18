@@ -10,7 +10,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 import backend  # noqa: E402
 import cstr_resolver  # noqa: E402
-from extractors import chinare, geodata, nadc, nbsdc, ncdc, ncmi, nesdc, nfgsdc, nhepsdc, noda, tpdc, vsso  # noqa: E402
+from extractors import chinare, geodata, nadc, nbsdc, ncdc, ncmi, nedc, nesdc, nfgsdc, nhepsdc, noda, tpdc, vsso  # noqa: E402
 
 
 def test_english_cjk_language_values_are_removed_from_core_and_domain():
@@ -358,6 +358,22 @@ def test_vsso_producer_units_are_split_and_byte_size_is_formatted(monkeypatch):
             "License: CC BY 4.0"
         ),
     } in core_rights
+
+
+def test_vsso_keeps_english_keyword_phrases(monkeypatch):
+    monkeypatch.setattr(vsso, "_fetch_detail_data", lambda *args: {
+        "dataNameCh": "降水数据",
+        "dataNameEn": "Precipitation data",
+        "keywordCh": "机器学习；干旱监测",
+        "keywordEn": r"machine learning; multi-source data fusion; \nChina’s drylands; drought monitoring",
+    })
+    unified = backend._build_unified_metadata(vsso.extract("<html></html>"))
+    expected = {"lang": "en", "keyword": [
+        "machine learning", "multi-source data fusion", "China’s drylands", "drought monitoring",
+    ]}
+
+    assert expected in unified["核心元数据"]["metadatas"][0]["keywords"]
+    assert expected in unified["领域元数据"]["metadatas"][0]["数据集基本信息"]["关键词"]
 
 
 def test_nbsdc_update_time_is_not_used_as_publication_date_or_author_email():
@@ -956,6 +972,58 @@ def test_nadc_english_page_description_and_keywords_are_merged(monkeypatch):
     assert {"lang": "en", "description": "LAMOST DR7 V2.0 Medium Resolution Survey includes spectra and catalogs."} in basic["摘要"]
     assert {"lang": "en", "keyword": ["LAMOST", "Spectrum", "Catalog"]} in basic["关键词"]
     assert "文件内容" not in basic
+
+
+def test_nadc_fetches_chinese_resource_page_from_english_input(monkeypatch):
+    en_html = """
+    <div id="navLanguage">中文</div>
+    <div id="title">LAMOST Medium Resolution Survey</div>
+    <div id="updated">Publish Time:2021-09-30</div>
+    <div id="description">Survey description.</div>
+    """
+    zh_html = """
+    <div id="navLanguage">English</div>
+    <div id="title">LAMOST中分辨率巡天</div>
+    <div id="description">中文巡天摘要</div>
+    <div id="keywords">光谱，星表</div>
+    """
+    url = "https://nadc.china-vo.org/res/r100451/"
+
+    def get(request_url, **kwargs):
+        response = nadc.requests.Response()
+        response.status_code = 200
+        response.encoding = "utf-8"
+        response._content = (zh_html if request_url == f"{url}?lang=zh_CN" else en_html).encode("utf-8")
+        return response
+
+    monkeypatch.setattr(nadc.requests, "get", get)
+    unified = backend._build_unified_metadata(nadc.extract(en_html, url))
+    core = unified["核心元数据"]["metadatas"][0]
+    domain = unified["领域元数据"]["metadatas"][0]
+
+    assert {"lang": "zh", "name": "LAMOST中分辨率巡天"} in core["titles"]
+    assert {"lang": "en", "name": "LAMOST Medium Resolution Survey"} in core["titles"]
+    assert {"lang": "zh", "description": "中文巡天摘要"} in domain["数据集基本信息"]["摘要"]
+    assert {"lang": "zh", "keyword": ["光谱", "星表"]} in core["keywords"]
+    assert core["publish_date"] == "2021-09-30"
+
+
+def test_nedc_maps_the_data_usage_notes_to_the_usage_statement():
+    html = """
+    <div class="data_div"><div class="frist">数据名称：</div><div class="second">地震目录</div></div>
+    <div class="floatWrap"><h4>数据摘要</h4><div class="break"><p>地震目录摘要。</p></div></div>
+    <div class="floatWrap"><h4>数据使用说明</h4><div class="break">
+      <p>引用方式参考以下规范：数据来源于地震科学数据中心。</p>
+      <p>致谢方式参考以下规范：感谢中心提供数据支撑。</p>
+    </div></div>
+    """
+    url = "https://data.earthquake.cn/datashare/report.shtml?PAGEID=datasourcelist&dt=40280d0453e414e40153e44861dd0003"
+    unified = backend._build_unified_metadata(nedc.extract(html, url))
+    service = unified["领域元数据"]["metadatas"][0]["数据集服务信息"]
+
+    assert service["数据集使用声明"] == [{
+        "lang": "zh", "value": "引用方式参考以下规范：数据来源于地震科学数据中心。\n致谢方式参考以下规范：感谢中心提供数据支撑。",
+    }]
 
 
 def test_nfgsdc_subject_file_content_and_usage_fields_are_precise():
