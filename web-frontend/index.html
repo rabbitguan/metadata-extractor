@@ -67,7 +67,7 @@
                         <span>次</span>
                     </article>
                     <article class="admin-stat-card">
-                        <h2>标识符查询次数</h2>
+                        <h2>标识符解析次数</h2>
                         <strong id="dashboardMappingTotal">0</strong>
                         <span>次</span>
                     </article>
@@ -272,12 +272,17 @@
                 <button id="closeLogsButton" class="btn secondary" type="button">返回主页</button>
                 <div>
                     <h2 id="logTitle">转换日志</h2>
-                    <p id="logSubtitle">查看最近的转换任务和完整结果</p>
+                    <p id="logSubtitle">查看历史任务和完整结果</p>
                 </div>
                 <button id="clearLogsButton" class="btn secondary" type="button">清空</button>
             </div>
             <div class="log-layout">
                 <section class="log-list-panel">
+                    <div id="logPagination" class="log-pagination" hidden>
+                        <button id="logPrevious" class="btn secondary" type="button">上一页</button>
+                        <span id="logPage" aria-live="polite"></span>
+                        <button id="logNext" class="btn secondary" type="button">下一页</button>
+                    </div>
                     <div id="logList" class="log-list"></div>
                 </section>
                 <section class="log-detail-panel">
@@ -320,6 +325,6 @@
         </div>
     </section>
 
-    <script src="app.js?v=20260711-llm-provider-select"></script>
+    <script src="app.js?v=20261226-history"></script>
 </body>
 </html>

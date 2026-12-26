@@ -21,7 +21,7 @@ from metadata_store import (
     clear_conversion_logs,
     get_latest_analysis_history_by_url,
     initialize_metadata_store,
-    list_conversion_logs,
+    get_conversion_history,
     save_analysis_history,
     save_conversion_log,
 )
@@ -2941,24 +2941,16 @@ def history():
             return jsonify({'status': 'error', 'message': f'Failed to clear history: {error}'}), 500
         return jsonify({'status': 'ok', 'deleted': deleted})
 
-    limit = request.args.get('limit', 20)
-    offset = request.args.get('offset', 0)
     try:
-        records = list_conversion_logs(user_id=user_id, limit=limit, offset=offset)
+        result = get_conversion_history(
+            user_id=user_id,
+            limit=request.args.get('limit', 20, type=int),
+            offset=request.args.get('offset', 0, type=int),
+            stats_only=request.args.get('stats_only') == '1',
+        )
     except Exception as error:
         return jsonify({'status': 'error', 'message': f'Failed to load history: {error}'}), 500
-
-    try:
-        parsed_limit = int(limit or 20)
-    except Exception:
-        parsed_limit = 20
-
-    try:
-        parsed_offset = int(offset or 0)
-    except Exception:
-        parsed_offset = 0
-
-    return jsonify({'records': records, 'limit': parsed_limit, 'offset': parsed_offset})
+    return jsonify(result)
 
 
 @app.route('/user', methods=['GET'])

@@ -50,7 +50,7 @@ const BACKEND_QUERY_URL = buildServiceUrl("/query");
 const BACKEND_REGISTER_URL = buildServiceUrl("/register");
 const BACKEND_USER_URL = buildServiceUrl("/user");
 const BACKEND_HISTORY_URL = buildServiceUrl("/history");
-const MAX_CONVERSION_LOGS = 50;
+const HISTORY_PAGE_SIZE = 50;
 const DISPLAY_TIME_ZONE = "Asia/Shanghai";
 const UPLOAD_EXAMPLE_JSON = `{
   "resource_type": "dataset",
@@ -703,7 +703,7 @@ const UI_TEXT = {
         formatSupportDomainLabel: "匹配网页",
         formatSupportTypeLabel: "格式化类型",
         logTitle: "转换日志",
-        logSubtitle: "查看最近的转换任务和完整结果",
+        logSubtitle: "查看历史任务和完整结果",
         logDetailTitle: "转换详情",
         logEmpty: "暂无转换日志",
         logDetailEmpty: "请选择一条转换日志",
@@ -715,12 +715,12 @@ const UI_TEXT = {
         userLoading: "正在读取平台用户信息...",
         userAnonymous: "暂未获取到平台用户信息",
         totalQueryLabel: "累计查询",
-        urlQueryLabel: "URL 分析",
+        urlQueryLabel: "URL提取",
         identifierQueryLabel: "标识符解析",
         activityTitle: "近 7 天查询活跃度",
         noQueryYet: "暂无查询",
         lastQueryPrefix: "最近一次：",
-        clearLogsTitle: "清空",
+        clearLogsTitle: "清空全部",
         closeLogsTitle: "返回主页",
         chooseUrlLabel: "输入 URL",
         chooseUrlHint: "输入网页地址后由后端直接抓取分析",
@@ -818,7 +818,7 @@ const UI_TEXT = {
         formatSupportDomainLabel: "Matched pages",
         formatSupportTypeLabel: "Formatted type",
         logTitle: "Conversion Logs",
-        logSubtitle: "Review recent conversion tasks and complete results",
+        logSubtitle: "Review past conversion tasks and complete results",
         logDetailTitle: "Conversion Detail",
         logEmpty: "No conversion logs yet",
         logDetailEmpty: "Select a conversion log",
@@ -830,12 +830,12 @@ const UI_TEXT = {
         userLoading: "Reading platform user...",
         userAnonymous: "No platform user info received",
         totalQueryLabel: "Total Queries",
-        urlQueryLabel: "URL Analyses",
-        identifierQueryLabel: "Identifier Resolves",
+        urlQueryLabel: "URL Extraction",
+        identifierQueryLabel: "Identifier Resolution",
         activityTitle: "Last 7 Days Activity",
         noQueryYet: "No queries yet",
         lastQueryPrefix: "Latest: ",
-        clearLogsTitle: "Clear",
+        clearLogsTitle: "Clear all",
         closeLogsTitle: "Back To Home",
         chooseUrlLabel: "Enter URL",
         chooseUrlHint: "Submit a web address and let the backend fetch it",
@@ -1331,6 +1331,8 @@ const state = {
     urlResultReady: false,
     isRefreshing: false,
     conversionLogs: [],
+    historyPage: 1,
+    dashboardStats: { total: 0, url: 0, identifier: 0, upload: 0, text: 0, daily: {} },
     selectedLogId: null,
     logResultLanguage: "zh",
     previousWorkspace: "analysis",
@@ -1395,20 +1397,30 @@ function normalizeHistoryEntry(record) {
     };
 }
 
-async function loadConversionLogs() {
+let historyRequest = 0;
+
+async function loadConversionLogs(page = 1) {
+    const requestId = ++historyRequest;
+    const showRecords = !document.getElementById("logWorkspace").hidden;
+    const query = showRecords
+        ? `limit=${HISTORY_PAGE_SIZE}&offset=${(page - 1) * HISTORY_PAGE_SIZE}`
+        : "stats_only=1";
     try {
-        const response = await fetch(`${BACKEND_HISTORY_URL}?limit=${MAX_CONVERSION_LOGS}`);
+        const response = await fetch(`${BACKEND_HISTORY_URL}?${query}`);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const payload = await response.json();
-        const records = Array.isArray(payload.records) ? payload.records : [];
-        state.conversionLogs = records.map(normalizeHistoryEntry);
-    } catch (error) {
-        state.conversionLogs = [];
-    } finally {
-        if (!state.selectedLogId && state.conversionLogs.length) {
-            state.selectedLogId = state.conversionLogs[0].id;
+        const { stats, records } = await response.json();
+        if (requestId !== historyRequest) return;
+        if (showRecords) {
+            const lastPage = Math.max(1, Math.ceil(stats.total / HISTORY_PAGE_SIZE));
+            if (page > lastPage) return loadConversionLogs(lastPage);
+            state.historyPage = page;
+            state.conversionLogs = records.map(normalizeHistoryEntry);
         }
+        state.dashboardStats = stats;
         renderUserDashboard();
+        if (showRecords) renderLogs();
+    } catch (error) {
+        console.warn("Failed to load history", error);
     }
 }
 
@@ -1493,21 +1505,13 @@ function getLocalMonthDayLabel(date) {
 }
 
 function getDashboardStats() {
-    const logs = state.conversionLogs || [];
-    return {
-        total: logs.length,
-        url: logs.filter((item) => item.source === "url").length,
-        identifier: logs.filter((item) => item.source === "identifier").length,
-        upload: logs.filter((item) => item.source === "upload").length,
-        text: logs.filter((item) => item.source === "text").length,
-        latest: logs[0] || null
-    };
+    return state.dashboardStats;
 }
 
 function getWeeklyActivityBuckets(dayCount = 7) {
     const buckets = [];
     const today = new Date();
-    today.setHours(0, 0, 0, 0);
+
     for (let index = dayCount - 1; index >= 0; index -= 1) {
         const date = new Date(today);
         date.setDate(today.getDate() - index);
@@ -1519,11 +1523,9 @@ function getWeeklyActivityBuckets(dayCount = 7) {
             value: 0
         });
     }
-    const byKey = new Map(buckets.map((item) => [item.key, item]));
-    (state.conversionLogs || []).forEach((entry) => {
-        const key = getLocalDateKey(entry.createdAt);
-        if (byKey.has(key)) byKey.get(key).value += 1;
-    });
+    for (const bucket of buckets) {
+        bucket.value = state.dashboardStats.daily[bucket.key] || 0;
+    }
     return buckets;
 }
 
@@ -1592,7 +1594,7 @@ function renderUserDashboard() {
     document.getElementById("identifierQueryCount").textContent = stats.identifier;
     document.getElementById("activityTitle").textContent = ui.activityTitle;
     document.getElementById("lastQueryLabel").textContent = stats.latest
-        ? `${ui.lastQueryPrefix}${formatLocalDateTime(stats.latest.createdAt)}`
+        ? `${ui.lastQueryPrefix}${formatLocalDateTime(stats.latest)}`
         : ui.noQueryYet;
 
     const chart = document.getElementById("activityLineChart");
@@ -1680,11 +1682,9 @@ function getRecentDayBuckets(dayCount = 10) {
             value: 0
         });
     }
-    const byKey = new Map(buckets.map((item) => [item.key, item]));
-    state.conversionLogs.forEach((entry) => {
-        const key = getLocalDateKey(entry.createdAt);
-        if (byKey.has(key)) byKey.get(key).value += 1;
-    });
+    for (const bucket of buckets) {
+        bucket.value = state.dashboardStats.daily[bucket.key] || 0;
+    }
     return buckets;
 }
 
@@ -1745,15 +1745,19 @@ function polarToCartesian(cx, cy, r, angleInDegrees) {
 }
 
 function createDonutSvg(stats) {
-    const total = Math.max(1, stats.upload + stats.url + stats.identifier);
+    const total = Math.max(1, stats.total);
     const slices = [
         { label: "文件上传", value: stats.upload, color: "#B7DD28" },
-        { label: "解析URL", value: stats.url, color: "#4F6FD8" },
-        { label: "标识符查询", value: stats.identifier, color: "#555A7D" }
+        { label: "URL提取", value: stats.url, color: "#4F6FD8" },
+        { label: "标识符解析", value: stats.identifier, color: "#555A7D" },
+        { label: "其他", value: stats.total - stats.upload - stats.url - stats.identifier, color: "#30A69B" }
     ].filter((item) => item.value > 0);
     const visibleSlices = slices.length ? slices : [{ label: "暂无数据", value: 1, color: "#DCE2EC" }];
     let angle = 0;
     const paths = visibleSlices.map((slice) => {
+        if (visibleSlices.length === 1) {
+            return `<circle cx="210" cy="210" r="122" fill="none" stroke="${slice.color}" stroke-width="64"/>`;
+        }
         const delta = (slice.value / total) * 360;
         const path = describeArc(210, 210, 122, angle, angle + delta);
         angle += delta;
@@ -1802,13 +1806,13 @@ function getTaskSummary(entry) {
     if (!entry) return "";
     const isEnglish = state.language === "en";
     if (entry.source === "identifier") {
-        return isEnglish ? "Core Metadata to Domain Metadata: Identifier Query" : "核心元数据到领域元数据：标识符查询";
+        return isEnglish ? "Core Metadata to Domain Metadata: Identifier Resolution" : "核心元数据到领域元数据：标识符解析";
     }
     if (entry.source === "upload") {
         return isEnglish ? "Domain Metadata to Core Metadata: JSON/XML Upload" : "领域元数据到核心元数据：JSON/XML上传";
     }
     if (entry.source === "url") {
-        return isEnglish ? "Domain Metadata to Core Metadata: URL Query" : "领域元数据到核心元数据：URL查询";
+        return isEnglish ? "Domain Metadata to Core Metadata: URL Extraction" : "领域元数据到核心元数据：URL提取";
     }
     return isEnglish ? `Conversion: ${getSourceLabel(entry.source)}` : `转换任务：${getSourceLabel(entry.source)}`;
 }
@@ -1887,8 +1891,6 @@ function getLogDisplayTitle(entry) {
 
 function recordConversionLog({ source, mode, strategy, title, url, inputText, payload, identifierInput }) {
     const entry = {
-        id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-        createdAt: new Date().toISOString(),
         source,
         mode,
         strategy,
@@ -1898,11 +1900,11 @@ function recordConversionLog({ source, mode, strategy, title, url, inputText, pa
         inputPreview: String(inputText || "").slice(0, 1000),
         payload
     };
-    state.conversionLogs = [entry, ...state.conversionLogs].slice(0, MAX_CONVERSION_LOGS);
-    state.selectedLogId = entry.id;
-    renderUserDashboard();
     saveConversionLog(entry)
-        .then(() => loadConversionLogs())
+        .then(({ id }) => {
+            state.selectedLogId = String(id);
+            return loadConversionLogs();
+        })
         .catch((error) => console.warn("Failed to save conversion log", error));
 }
 
@@ -1918,7 +1920,7 @@ function showLogs() {
     document.getElementById("apiDocsWorkspace").hidden = true;
     document.getElementById("logWorkspace").hidden = false;
     renderLogs();
-    loadConversionLogs().then(renderLogs).catch(() => {});
+    loadConversionLogs();
 }
 
 function showFormatSupport() {
@@ -2083,6 +2085,16 @@ function renderLogs() {
     document.getElementById("logDetailTitle").textContent = ui.logDetailTitle;
     document.getElementById("clearLogsButton").textContent = ui.clearLogsTitle;
     document.getElementById("closeLogsButton").textContent = ui.closeLogsTitle;
+
+    const pages = Math.max(1, Math.ceil(state.dashboardStats.total / HISTORY_PAGE_SIZE));
+    const previous = document.getElementById("logPrevious");
+    const next = document.getElementById("logNext");
+    previous.textContent = state.language === "en" ? "Previous" : "上一页";
+    next.textContent = state.language === "en" ? "Next" : "下一页";
+    previous.disabled = state.historyPage <= 1;
+    next.disabled = state.historyPage >= pages;
+    document.getElementById("logPage").textContent = `${state.historyPage} / ${pages}`;
+    document.getElementById("logPagination").hidden = pages <= 1;
 
     list.innerHTML = "";
     if (!state.conversionLogs.length) {
@@ -3545,7 +3557,7 @@ function bindEvents() {
     document.getElementById("dashboardOverviewButton").addEventListener("click", showDashboard);
     document.getElementById("dashboardCoreToDomainButton").addEventListener("click", showCoreToDomainHome);
     document.getElementById("dashboardDomainToCoreButton").addEventListener("click", showDomainToCoreHome);
-    document.getElementById("dashboardRefreshButton").addEventListener("click", loadConversionLogs);
+    document.getElementById("dashboardRefreshButton").addEventListener("click", () => loadConversionLogs());
     document.getElementById("dashboardLogoutButton").addEventListener("click", () => {
         window.location.href = getServiceHomePath();
     });
@@ -3570,13 +3582,13 @@ function bindEvents() {
     document.getElementById("closeFormatSupportButton").addEventListener("click", goHome);
     document.getElementById("openLogsButton").addEventListener("click", showLogs);
     document.getElementById("closeLogsButton").addEventListener("click", goHome);
+    document.getElementById("logPrevious").addEventListener("click", () => loadConversionLogs(state.historyPage - 1));
+    document.getElementById("logNext").addEventListener("click", () => loadConversionLogs(state.historyPage + 1));
     document.getElementById("clearLogsButton").addEventListener("click", async () => {
-        state.conversionLogs = [];
-        state.selectedLogId = null;
-        renderUserDashboard();
-        renderLogs();
         try {
             await clearConversionLogs();
+            state.selectedLogId = null;
+            await loadConversionLogs();
         } catch (error) {
             console.warn("Failed to clear conversion logs", error);
         }

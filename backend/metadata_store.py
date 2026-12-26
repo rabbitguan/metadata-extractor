@@ -356,12 +356,35 @@ def save_conversion_log(
         return int(cursor.lastrowid)
 
 
-def list_conversion_logs(*, user_id: str, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
-    safe_limit = max(1, min(int(limit or 50), 200))
-    safe_offset = max(0, int(offset or 0))
-    safe_user_id = str(user_id or '')
-
+def get_conversion_history(*, user_id: str, limit=20, offset=0, stats_only=False) -> Dict[str, Any]:
+    user_id = str(user_id or '')
     with _connect() as connection:
+        # Read counts and page from the same snapshot, even during concurrent saves.
+        connection.execute('BEGIN')
+        stats = dict(connection.execute(
+            """
+            SELECT COUNT(*) AS total, MAX(created_at) AS latest,
+                   COUNT(CASE WHEN source = 'url' THEN 1 END) AS url,
+                   COUNT(CASE WHEN source = 'identifier' THEN 1 END) AS identifier,
+                   COUNT(CASE WHEN source = 'upload' THEN 1 END) AS upload,
+                   COUNT(CASE WHEN source = 'text' THEN 1 END) AS text
+            FROM conversion_logs WHERE user_id = ?
+            """, (user_id,),
+        ).fetchone())
+        # SQLite stores UTC timestamps. Dashboard dates use Asia/Shanghai.
+        stats['daily'] = dict(connection.execute(
+            """
+            SELECT date(created_at, '+8 hours') AS day, COUNT(*)
+            FROM conversion_logs
+            WHERE user_id = ? AND created_at >= datetime('now', '+8 hours', 'start of day', '-9 days', '-8 hours')
+            GROUP BY day
+            """, (user_id,),
+        ).fetchall())
+        if stats_only:
+            return {'stats': stats}
+
+        safe_limit = max(1, min(int(limit), 200))
+        safe_offset = max(0, int(offset))
         rows = connection.execute(
             '''
             SELECT
@@ -380,7 +403,7 @@ def list_conversion_logs(*, user_id: str, limit: int = 50, offset: int = 0) -> L
             ORDER BY id DESC
             LIMIT ? OFFSET ?
             ''',
-            (safe_user_id, safe_limit, safe_offset),
+            (user_id, safe_limit, safe_offset),
         ).fetchall()
 
     records: List[Dict[str, Any]] = []
@@ -391,7 +414,7 @@ def list_conversion_logs(*, user_id: str, limit: int = 50, offset: int = 0) -> L
         except Exception:
             item['payload'] = {}
         records.append(item)
-    return records
+    return {'records': records, 'limit': safe_limit, 'offset': safe_offset, 'stats': stats}
 
 
 def clear_conversion_logs(*, user_id: str) -> int:
